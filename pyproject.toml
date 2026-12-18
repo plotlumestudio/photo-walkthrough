@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "photo-walkthrough"
+version = "0.1.0"
+description = "Turn a folder of listing photos into a smooth walkthrough video with ffmpeg."
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+authors = [{ name = "Ayush Yadav" }]
+keywords = ["video", "ffmpeg", "real-estate", "listings", "ken-burns", "slideshow", "airbnb"]
+classifiers = [
+  "Environment :: Console",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Video :: Conversion",
+  "Topic :: Multimedia :: Video :: Non-Linear Editor",
+]
+
+[project.urls]
+Homepage = "https://github.com/Plotlumestudio/photo-walkthrough"
+
+[project.scripts]
+photo-walkthrough = "photo_walkthrough.cli:main"
+
+[tool.setuptools]
+packages = ["photo_walkthrough"]
