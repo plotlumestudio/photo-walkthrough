@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import shlex
 import shutil
@@ -18,7 +17,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-__version__ = "0.1.0"
+from . import framing
+
+__version__ = "0.2.0"
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".jfif", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 
@@ -28,6 +29,16 @@ SIZE_PRESETS = {
     "1:1": (1080, 1080),
     "4:5": (1080, 1350),
     "4:3": (1440, 1080),
+}
+
+# Suffix used for the extra sizes made with --also, so the files land next to
+# the main video with names you can tell apart at a glance.
+SIZE_LABELS = {
+    (1920, 1080): "16x9",
+    (1080, 1920): "vertical",
+    (1080, 1080): "square",
+    (1080, 1350): "portrait",
+    (1440, 1080): "4x3",
 }
 
 MOTIONS = ("pan-right", "pan-left", "zoom-in", "zoom-out")
@@ -99,6 +110,16 @@ def parse_size(value: str):
     return width, height
 
 
+def size_label(width: int, height: int):
+    return SIZE_LABELS.get((width, height), "%dx%d" % (width, height))
+
+
+def extra_output_path(out_path: Path, width: int, height: int):
+    """walkthrough.mp4 + 9:16 -> walkthrough-vertical.mp4, next to it."""
+    return out_path.with_name("%s-%s%s" % (out_path.stem, size_label(width, height),
+                                           out_path.suffix or ".mp4"))
+
+
 def motion_for(index: int, choice: str):
     if choice == "auto":
         return MOTIONS[index % len(MOTIONS)]
@@ -146,19 +167,34 @@ def intermediate_size(photo: Path, width: int, height: int):
     return ow, oh
 
 
+def crop_expression(ow: int, oh: int, offsets):
+    """The crop filter that brings the scaled photo to the output shape.
+
+    Without offsets this is the plain centre crop it has always been. With
+    offsets the window slides along the slack in the photo, measured as a
+    fraction of it, and ffmpeg clamps it so the window can never leave the frame.
+    """
+    if offsets is None:
+        return "crop=%d:%d," % (ow, oh)
+    return ("crop=%d:%d:'min(max(0,iw*%.4f),iw-ow)':'min(max(0,ih*%.4f),ih-oh)',"
+            % (ow, oh, offsets["x"], offsets["y"]))
+
+
 def build_clip(photo: Path, out: Path, width: int, height: int, seconds: float,
-               fps: int, motion: str, zoom: float, dry_run: bool, verbose: bool):
+               fps: int, motion: str, zoom: float, dry_run: bool, verbose: bool,
+               offsets=None):
     frames = max(int(round(seconds * fps)), 2)
     ow, oh = intermediate_size(photo, width, height)
     z, x, y = zoompan_expression(motion, frames, zoom)
     vf = (
         "scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,"
-        "crop=%d:%d,"
+        "%s"
         "zoompan=z='%s':x='%s':y='%s':d=%d:s=%dx%d:fps=%d,"
         # Photos are full-range JPEG; convert to TV range so the video does
         # not look washed out in players and social apps.
         "scale=%d:%d:out_range=tv:flags=bicubic,format=yuv420p"
-    ) % (ow, oh, ow, oh, z, x, y, frames, width, height, fps, width, height)
+    ) % (ow, oh, crop_expression(ow, oh, offsets), z, x, y, frames,
+         width, height, fps, width, height)
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(photo),
@@ -235,6 +271,51 @@ def assemble(clips, out_path: Path, width: int, height: int, seconds: float,
     return total
 
 
+def render(photos, width: int, height: int, out_path: Path, args, say, label=None):
+    """Build one video at one size. Called once per size, so --also costs no
+    extra code path: same motion, same crossfades, different frame."""
+    tag = "" if label is None else "%s: " % label
+    if args.framing == "auto":
+        # The main video keeps the crop it has always used; the extra sizes are
+        # narrow by definition, so they look for the best slice instead.
+        mode = "center" if label is None else "smart"
+    else:
+        mode = args.framing
+    temp_dir = Path(tempfile.mkdtemp(prefix="photo-walkthrough-"))
+    try:
+        clips = []
+        for index, photo in enumerate(photos):
+            motion = motion_for(index, args.motion)
+            offsets = framing.offsets_for(photo, width, height, mode)
+            note = ""
+            if offsets is not None:
+                note = "  crop x=%.2f" % offsets["x"]
+                if offsets["y"]:
+                    note += " y=%.2f" % offsets["y"]
+            clip = temp_dir / ("clip-%03d.mp4" % index)
+            say("  %s[%d/%d] %s  %s%s"
+                % (tag, index + 1, len(photos), photo.name, motion, note))
+            build_clip(photo, clip, width, height, args.seconds, args.fps,
+                       motion, args.zoom, args.dry_run, args.verbose, offsets)
+            clips.append(clip)
+
+        total = assemble(clips, out_path, width, height, args.seconds, args.fade,
+                         args.fps, args.crf, args.preset, args.music_path, args.dry_run,
+                         args.verbose)
+    finally:
+        if args.keep_temp:
+            say("temp clips kept in %s" % temp_dir)
+        else:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    if args.dry_run:
+        say("dry run, nothing written")
+    else:
+        size_mb = out_path.stat().st_size / (1024 * 1024)
+        say("wrote %s  (%.1fs, %.1f MB)" % (out_path, total, size_mb))
+    return total
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="photo-walkthrough",
@@ -242,7 +323,8 @@ def main(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""examples:
   photo-walkthrough photos/
-  photo-walkthrough photos/ -o villa.mp4 --size 9:16 --music track.mp3
+  photo-walkthrough photos/ --also 9:16
+  photo-walkthrough photos/ -o villa.mp4 --also 9:16 --music track.mp3
   photo-walkthrough photos/ --seconds 5 --fade 1.0 --size 1:1
 """,
     )
@@ -251,6 +333,13 @@ def main(argv=None):
                         help="output file (default: walkthrough.mp4)")
     parser.add_argument("--size", default="16:9",
                         help="16:9 (default), 9:16, 1:1, 4:5, 4:3, or WIDTHxHEIGHT")
+    parser.add_argument("--also", action="append", default=[], metavar="SIZE",
+                        help="also write this size in the same run, e.g. --also 9:16 "
+                             "for a reel next to the wide video; repeatable")
+    parser.add_argument("--framing", default="auto", choices=("auto", "smart", "center"),
+                        help="auto (default): the --size video keeps its centre crop, "
+                             "the --also sizes pick the crop from where the detail is. "
+                             "smart or center forces one for every output")
     parser.add_argument("--seconds", type=float, default=4.0,
                         help="seconds each photo stays on screen (default: 4)")
     parser.add_argument("--fade", type=float, default=0.6,
@@ -305,11 +394,18 @@ def main(argv=None):
         if not 1.0 <= args.zoom <= 1.5:
             raise WalkthroughError("--zoom must be between 1.0 and 1.5.")
 
-        music = None
+        extra_sizes = []
+        for value in args.also:
+            extra = parse_size(value)
+            if extra == (width, height) or extra in extra_sizes:
+                raise WalkthroughError("--also %s is the same size twice." % value)
+            extra_sizes.append(extra)
+
+        args.music_path = None
         if args.music:
-            music = Path(args.music).expanduser()
-            if not music.is_file():
-                raise WalkthroughError("Music file not found: %s" % music)
+            args.music_path = Path(args.music).expanduser()
+            if not args.music_path.is_file():
+                raise WalkthroughError("Music file not found: %s" % args.music_path)
 
         readable, skipped = [], []
         for photo in photos:
@@ -326,34 +422,16 @@ def main(argv=None):
         if out_path.parent and not out_path.parent.exists():
             out_path.parent.mkdir(parents=True, exist_ok=True)
 
-        say("%d photo%s -> %dx%d" % (len(readable), "" if len(readable) == 1 else "s",
-                                     width, height))
+        say("%d photo%s -> %dx%d%s"
+            % (len(readable), "" if len(readable) == 1 else "s", width, height,
+               "" if not extra_sizes else " and " + ", ".join(
+                   "%dx%d" % size for size in extra_sizes)))
 
-        temp_dir = Path(tempfile.mkdtemp(prefix="photo-walkthrough-"))
-        try:
-            clips = []
-            for index, photo in enumerate(readable):
-                motion = motion_for(index, args.motion)
-                clip = temp_dir / ("clip-%03d.mp4" % index)
-                say("  [%d/%d] %s  %s" % (index + 1, len(readable), photo.name, motion))
-                build_clip(photo, clip, width, height, args.seconds, args.fps,
-                           motion, args.zoom, args.dry_run, args.verbose)
-                clips.append(clip)
-
-            total = assemble(clips, out_path, width, height, args.seconds, args.fade,
-                             args.fps, args.crf, args.preset, music, args.dry_run,
-                             args.verbose)
-        finally:
-            if args.keep_temp:
-                say("temp clips kept in %s" % temp_dir)
-            else:
-                shutil.rmtree(temp_dir, ignore_errors=True)
-
-        if args.dry_run:
-            say("dry run, nothing written")
-        else:
-            size_mb = out_path.stat().st_size / (1024 * 1024)
-            say("wrote %s  (%.1fs, %.1f MB)" % (out_path, total, size_mb))
+        render(readable, width, height, out_path, args, say)
+        for extra_w, extra_h in extra_sizes:
+            render(readable, extra_w, extra_h,
+                   extra_output_path(out_path, extra_w, extra_h), args, say,
+                   label="%dx%d" % (extra_w, extra_h))
         return 0
 
     except WalkthroughError as error:

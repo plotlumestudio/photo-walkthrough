@@ -41,10 +41,47 @@ photo-walkthrough ~/villa-photos
   [3/5] 03-dining-room.jpg  zoom-in
   [4/5] 04-bathroom.jpg  zoom-out
   [5/5] 05-pool.jpg  pan-right
-wrote walkthrough.mp4  (17.6s, 10.7 MB)
+wrote walkthrough.mp4  (17.6s, 8.0 MB)
 ```
 
 Photos are used in filename order, so number them `01`, `02`, `03` in the order you want them shown. Everything else has a sane default.
+
+## One run, two shapes
+
+A listing video is wide. A reel is tall. You should not have to run the tool twice and remember which flags you used, so `--also` writes the second one in the same run:
+
+```bash
+photo-walkthrough ~/villa-photos --also 9:16
+```
+
+```
+5 photos -> 1920x1080 and 1080x1920
+  [1/5] 01-living-room.jpg  pan-right
+  ...
+wrote walkthrough.mp4  (17.6s, 8.0 MB)
+  1080x1920: [1/5] 01-living-room.jpg  pan-right  crop x=0.23
+  ...
+wrote walkthrough-vertical.mp4  (17.6s, 7.3 MB)
+```
+
+The extra file is named after the size: `-vertical` for 9:16, `-square` for 1:1, `-portrait` for 4:5, otherwise the pixel size. `--also` takes any size `--size` does, and repeats: `--also 9:16 --also 1:1` writes three videos from one read of the photos.
+
+![The same five photos as a vertical reel](docs/demo-vertical.gif)
+
+### How the vertical crop is chosen
+
+A 16:9 photo cut to 9:16 keeps about a third of its width, and the middle third is often the wrong third. Crop the centre of a bathroom shot and the sink and the mirror are gone while the shower door fills the frame.
+
+So for a narrow frame the tool looks at the photo before cropping it. ffmpeg decodes a 96 pixel thumbnail, each column and row is scored by how much edge detail it holds, and a mild pull towards the centre stops a flat photo drifting off to one side. The slice with the most in it wins, then ffmpeg clamps it so the window can never leave the photo. No extra dependency, no model, no upload: it is a few milliseconds per photo.
+
+```
+--framing auto     the default: the --size video keeps its centre crop, the
+                   --also sizes pick the slice with the most detail in it
+--framing smart    pick the slice for every output, including the wide one
+--framing center   always crop the middle, as 0.1.0 did
+```
+
+It is a detail detector, not a face detector. On a photo whose subject is a plain object against a plain wall it will behave like a centre crop, which is what you want.
 
 ## Before and after
 
@@ -59,7 +96,7 @@ One video out:
 That demo is the `examples/photos` folder run with the default settings:
 
 ```bash
-photo-walkthrough examples/photos -o demo.mp4
+photo-walkthrough examples/photos -o demo.mp4 --also 9:16
 ```
 
 The five photos are a montage of different properties, used so the demo can be rebuilt from the repo. They are not one client's villa.
@@ -70,6 +107,8 @@ The five photos are a montage of different properties, used so the demo can be r
 | --- | --- | --- |
 | `-o, --out` | `walkthrough.mp4` | where to write the video |
 | `--size` | `16:9` | `16:9`, `9:16`, `1:1`, `4:5`, `4:3`, or `WIDTHxHEIGHT` |
+| `--also` | none | also write this size in the same run, e.g. `--also 9:16`; repeatable |
+| `--framing` | `auto` | `auto`, `smart` or `center`: where to cut the photo when the frame is narrower than it |
 | `--seconds` | `4` | seconds each photo stays on screen |
 | `--fade` | `0.6` | crossfade length in seconds |
 | `--music` | none | audio file, looped to fit and faded out at the end |
@@ -84,14 +123,15 @@ The five photos are a montage of different properties, used so the demo can be r
 More examples:
 
 ```bash
-# vertical, for reels and stories
-photo-walkthrough photos/ --size 9:16 -o reel.mp4
+# a wide video plus a reel plus a square cut, from one pass over the photos
+photo-walkthrough photos/ --also 9:16 --also 1:1
 
 # slower, softer, with music
 photo-walkthrough photos/ --music track.mp3 --seconds 5 --fade 1
 
-# square, for a website gallery
-photo-walkthrough photos/ --size 1:1
+# force the middle crop everywhere, or force the smart one on the wide video too
+photo-walkthrough photos/ --framing center
+photo-walkthrough photos/ --framing smart
 ```
 
 ## How it works
@@ -106,7 +146,7 @@ Motion cycles through pan right, pan left, push in, pull out, so a long folder n
 ## What it does not do
 
 - No titles, captions or text overlays. Crossfade is the only transition.
-- Photos are cropped to fill the frame, so a very wide photo in a 9:16 video loses its edges.
+- Photos are cropped to fill the frame, so a narrow video cannot show a wide photo in full. The tool picks the slice with the most detail in it, but it does not know what matters to you: a photo whose subject is a plain object at the edge of the frame can still be cropped away. `--framing center` and `--size` are there when you want to decide yourself.
 - iPhone HEIC files are not read by stock ffmpeg. Convert them first, `sips -s format jpeg *.HEIC` on macOS.
 - Nothing is uploaded anywhere. The only file that leaves the run is the video you asked for.
 
