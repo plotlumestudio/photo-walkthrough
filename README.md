@@ -2,6 +2,8 @@
 
 Turn a folder of listing photos into a smooth walkthrough video. One command, no config, no uploads, no API keys.
 
+**No terminal? Use it in your browser: https://plotlume-walkthrough.pages.dev** - drop in a folder of photos, reorder them, pick wide or vertical, and download the MP4. Nothing is uploaded, there is no signup and no account. Everything below is the command line tool, which does the same job with more options.
+
 ![A walkthrough video built from five sample photos](docs/demo.gif)
 
 ## The problem
@@ -149,6 +151,23 @@ Motion cycles through pan right, pan left, push in, pull out, so a long folder n
 - Photos are cropped to fill the frame, so a narrow video cannot show a wide photo in full. The tool picks the slice with the most detail in it, but it does not know what matters to you: a photo whose subject is a plain object at the edge of the frame can still be cropped away. `--framing center` and `--size` are there when you want to decide yourself.
 - iPhone HEIC files are not read by stock ffmpeg. Convert them first, `sips -s format jpeg *.HEIC` on macOS.
 - Nothing is uploaded anywhere. The only file that leaves the run is the video you asked for.
+
+## Browser or command line
+
+Both turn listing photos into the same kind of video. Pick whichever fits.
+
+| | [Browser version](https://plotlume-walkthrough.pages.dev) | This tool |
+| --- | --- | --- |
+| Install | nothing | ffmpeg and Python |
+| Photos stay on | your machine | your machine |
+| Runs on | any browser with WebCodecs (tested in Chrome; Safari not tested yet) | macOS, Linux, Windows with ffmpeg |
+| Music | no | yes, `--music` |
+| Scripting, batches, own pipeline | no | yes |
+| Output size | up to 1080p | no cap |
+| Photos per run | 60 | no cap |
+| HEIC | no | no, convert first |
+
+The browser version is a separate implementation: it draws each frame on a canvas and encodes with the browser's own H.264 encoder, so it needs no ffmpeg and no download. The tool here is the one to use for music, larger runs, or anything scripted.
 
 ## Licence
 
